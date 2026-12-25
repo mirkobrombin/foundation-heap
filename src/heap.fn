@@ -1,0 +1,196 @@
+package heap
+
+import std.concurrent
+import vec
+
+// Names a value that was pushed, so that it can be found again.
+struct Ticket {
+    slot usize
+    turn u64
+}
+
+// Values that leave in the order of their priority, the lowest first. Values
+// of the same priority leave in the order they came.
+@concurrent.Transferable()
+struct Heap<T> {
+    // Holds the slots as a binary heap.
+    order vec.Words
+    // Holds the position in the heap of each slot.
+    places vec.Words
+    // Holds the priority of each slot, shifted so that the lowest one is zero.
+    ranks vec.Words
+    // Holds the turn in which each slot was filled, zero when it is free.
+    turns vec.Words
+    free vec.Words
+    values vec.Vec<Option<T>>
+    turn u64
+
+    // Counts the values.
+    fn Len(self) usize {
+        self.order.Len()
+    }
+
+    // Reports whether there are no values.
+    fn IsEmpty(self) bool {
+        self.order.IsEmpty()
+    }
+
+    // Adds a value and returns the ticket that finds it again.
+    fn Push(&self, $value T, priority i64) Ticket {
+        self.turn += 1
+        const turn = self.turn
+        const rank = rankOf(priority)
+        const slot = match self.free.Pop() {
+            Some(used): usize.From(used)
+            None: self.widen()
+        }
+        discard self.values.Put(slot, .Some(value))
+        self.ranks.Set(slot, rank)
+        self.turns.Set(slot, turn)
+        const last = self.order.Len()
+        self.order.Push(u64.From(slot))
+        self.places.Set(slot, u64.From(last))
+        self.rise(last)
+        Ticket { slot = slot turn = turn }
+    }
+
+    fn widen(&self) usize {
+        const slot = self.values.Len()
+        self.values.Push(.None)
+        self.ranks.Push(0)
+        self.turns.Push(0)
+        self.places.Push(0)
+        slot
+    }
+
+    // Takes the first value out.
+    fn Pop(&self) Option<T> {
+        if self.order.Len() == 0 return .None
+        self.take(0)
+    }
+
+    // Shows the first value with its priority, and tells whether there is
+    // one.
+    fn Peek(self, visit fn(T, i64) void) bool {
+        if self.order.Len() == 0 return false
+        const slot = usize.From(self.order.At(0))
+        const priority = priorityOf(self.ranks.At(slot))
+        self.values.Visit(
+            slot,
+            fn(held Option<T>) void capture(priority, visit) {
+                match held {
+                    Some(value): visit(value, priority)
+                    None: {}
+                }
+            }
+        )
+    }
+
+    // Reports whether the value of a ticket is still here.
+    fn Has(self, ticket Ticket) bool {
+        ticket.slot < self.turns.Len() &&
+            self.turns.At(ticket.slot) == ticket.turn
+    }
+
+    // Takes the value of a ticket out, wherever it is.
+    fn Remove(&self, ticket Ticket) Option<T> {
+        if !self.Has(ticket) return .None
+        const at = usize.From(self.places.At(ticket.slot))
+        self.take(at)
+    }
+
+    // Gives the value of a ticket another priority, and tells whether it is
+    // still here.
+    fn Change(&self, ticket Ticket, priority i64) bool {
+        if !self.Has(ticket) return false
+        self.ranks.Set(ticket.slot, rankOf(priority))
+        self.settle(usize.From(self.places.At(ticket.slot)))
+        true
+    }
+
+    // Drops every value.
+    fn Clear(&self) void {
+        while self.order.Len() > 0 {
+            discard self.Pop()
+        }
+    }
+
+    fn take(&self, at usize) Option<T> {
+        const slot = usize.From(self.order.At(at))
+        const last = self.order.Len() - 1
+        self.exchange(at, last)
+        discard self.order.Pop()
+        self.turns.Set(slot, 0)
+        self.free.Push(u64.From(slot))
+        if at < last {
+            self.settle(at)
+        }
+        match self.values.Put(slot, .None) {
+            Some(value): value
+            None: .None
+        }
+    }
+
+    // Reports whether the slot at one position leaves before another.
+    fn before(self, left usize, right usize) bool {
+        const first = usize.From(self.order.At(left))
+        const second = usize.From(self.order.At(right))
+        earlier(
+            self.ranks.At(first),
+            self.turns.At(first),
+            self.ranks.At(second),
+            self.turns.At(second)
+        )
+    }
+
+    fn exchange(&self, left usize, right usize) void {
+        const first = self.order.At(left)
+        const second = self.order.At(right)
+        self.order.Set(left, second)
+        self.order.Set(right, first)
+        self.places.Set(usize.From(second), u64.From(left))
+        self.places.Set(usize.From(first), u64.From(right))
+    }
+
+    fn settle(&self, at usize) void {
+        self.rise(at)
+        self.sink(at)
+    }
+
+    fn rise(&self, from usize) void {
+        var at = from
+        while at > 0 {
+            const parent = (at - 1) / 2
+            if !self.before(at, parent) return
+            self.exchange(at, parent)
+            at = parent
+        }
+    }
+
+    fn sink(&self, from usize) void {
+        const size = self.order.Len()
+        var at = from
+        while at * 2 + 1 < size {
+            var child = at * 2 + 1
+            if child + 1 < size && self.before(child + 1, child) {
+                child += 1
+            }
+            if !self.before(child, at) return
+            self.exchange(at, child)
+            at = child
+        }
+    }
+}
+
+// Makes an empty heap.
+fn New<T>() Heap<T> {
+    Heap<T> {
+        order = vec.NewWords()
+        places = vec.NewWords()
+        ranks = vec.NewWords()
+        turns = vec.NewWords()
+        free = vec.NewWords()
+        values = vec.New<Option<T>>()
+        turn = 0
+    }
+}

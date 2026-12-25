@@ -1,0 +1,97 @@
+package heap
+
+import std.format
+import std.text
+
+fn next(&heap Heap<String>) String {
+    match heap.Pop() {
+        Some(value): value
+        None: "nothing"
+    }
+}
+
+test "values leave by priority, and in turn when it is the same" {
+    var heap = New<String>()
+    discard heap.Push("late", 9)
+    discard heap.Push("first", -3)
+    discard heap.Push("second", 1)
+    discard heap.Push("third", 1)
+    expect(heap.Len() == 4)
+    const seen = heap.Peek(fn(value String, priority i64) void {
+        expect(value == "first" && priority == -3)
+    })
+    expect(seen)
+    expect(next(&heap) == "first" && next(&heap) == "second")
+    expect(next(&heap) == "third" && next(&heap) == "late")
+    expect(next(&heap) == "nothing" && heap.IsEmpty())
+}
+
+test "a ticket moves or removes its own value only" {
+    var heap = New<String>()
+    const slow = heap.Push("slow", 50)
+    const gone = heap.Push("gone", 10)
+    discard heap.Push("steady", 20)
+    match heap.Remove(gone) {
+        Some(value): expect(value == "gone")
+        None: fail(0)
+    }
+    const reused = heap.Push("reused", 30)
+    expect(!heap.Has(gone) && !heap.Change(gone, 0) && heap.Has(reused))
+    match heap.Remove(gone) {
+        Some(value): fail(1)
+        None: pass()
+    }
+    expect(heap.Change(slow, 1))
+    expect(next(&heap) == "slow")
+    expect(heap.Change(reused, 5))
+    expect(next(&heap) == "reused" && next(&heap) == "steady")
+    expect(!heap.Has(slow))
+}
+
+test "extreme priorities keep their order" {
+    const lowest i64 = -9223372036854775807 - 1
+    const values = [lowest, -9223372036854775807, -1, 0, 1]
+    var before u64 = 0
+    for index, value in values {
+        const rank = rankOf(value)
+        expect(priorityOf(rank) == value)
+        expect(index == 0 || rank > before)
+        before = rank
+    }
+    expect(rankOf(9223372036854775807) == 18446744073709551615)
+    expect(rankOf(lowest) == 0)
+}
+
+test "ten thousand values with changes come out in order" {
+    var heap = New<i64>()
+    var seed i64 = 12345
+    var index = 0
+    while index < 10000 {
+        seed = (seed * 1103515245 + 12345) % 2147483648
+        const ticket = heap.Push(seed % 5000, seed % 5000)
+        if index % 7 == 0 {
+            discard heap.Remove(ticket)
+        }
+        index += 1
+    }
+    expect(heap.Len() == 8571)
+    var last i64 = -1
+    while !heap.IsEmpty() {
+        const value = heap.Pop() else {
+            panic("empty")
+        }
+        expect(value >= last)
+        last = value
+    }
+}
+
+test "clearing drops what is left" {
+    var heap = New<String>()
+    var index = 0
+    while index < 40 {
+        discard heap.Push(format.I32(index) + text.Copy("!"), 0)
+        index += 1
+    }
+    heap.Clear()
+    expect(heap.IsEmpty())
+}
